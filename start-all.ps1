@@ -6,29 +6,31 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $csApiDir = Join-Path $root "csharp-api"
+$publishedExe = Join-Path $csApiDir "publish\AlertaSonora.Api.exe"
 $localDotnet = Join-Path $env:LOCALAPPDATA "Microsoft\dotnet"
-
-if (Test-Path $localDotnet) {
-  $env:DOTNET_ROOT = $localDotnet
-  if ($env:PATH -notlike "*$localDotnet*") {
-    $env:PATH = "$localDotnet;$env:PATH"
-  }
-}
 
 $bindHost = if ($Lan) { "0.0.0.0" } else { "127.0.0.1" }
 $apiUrl = "http://${bindHost}:5050"
 
 # 1) API C# (.NET 8 + SQLite) en :5050
 if (-not (Get-NetTCPConnection -LocalPort 5050 -ErrorAction SilentlyContinue)) {
-  Start-Job -Name "AlertaSonora-API" -ScriptBlock {
-    param($dir, $url, $dotnetRoot)
-    if (Test-Path $dotnetRoot) {
-      $env:DOTNET_ROOT = $dotnetRoot
-      $env:PATH = "$dotnetRoot;$env:PATH"
-    }
-    Set-Location $dir
-    dotnet run --no-restore --urls $url 2>&1
-  } -ArgumentList $csApiDir, $apiUrl, $localDotnet | Out-Null
+  if (Test-Path $publishedExe) {
+    Start-Job -Name "AlertaSonora-API" -ScriptBlock {
+      param($dir, $exe, $url)
+      Set-Location $dir
+      & $exe --urls $url 2>&1
+    } -ArgumentList $csApiDir, $publishedExe, $apiUrl | Out-Null
+  } else {
+    Start-Job -Name "AlertaSonora-API" -ScriptBlock {
+      param($dir, $url, $dotnetRoot)
+      if (Test-Path $dotnetRoot) {
+        $env:DOTNET_ROOT = $dotnetRoot
+        $env:PATH = "$dotnetRoot;$env:PATH"
+      }
+      Set-Location $dir
+      dotnet run --no-restore --urls $url 2>&1
+    } -ArgumentList $csApiDir, $apiUrl, $localDotnet | Out-Null
+  }
 }
 
 # 2) Servidor Node / PWA en :3000

@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
@@ -324,6 +324,76 @@
   setInterval(cargarHistorial, 5000);
 })();
 </script>
+<script>
+  const API_5050_BASE = ${window.location.protocol}//:5050;
+  let ultimoHistorial5050 = [];
+  let sonidoCriticoHabilitado = false;
+
+  function reproducirAvisoCritico() {
+    if (navigator.vibrate) {
+      navigator.vibrate([300, 120, 300, 120, 500]);
+    }
+    if (!sonidoCriticoHabilitado) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.value = 880;
+      gain.gain.value = 0.08;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      setTimeout(() => { osc.stop(); ctx.close(); }, 350);
+    } catch {}
+  }
+
+  function mostrarBannerCritico(ev) {
+    let banner = document.getElementById("banner-pico-critico");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "banner-pico-critico";
+      banner.style.cssText = "position:fixed;top:12px;left:12px;right:12px;z-index:9999;background:#b91c1c;color:#fff;padding:14px 18px;border-radius:10px;font-weight:700;display:flex;justify-content:space-between;align-items:center;box-shadow:0 8px 24px rgba(0,0,0,.45);";
+      document.body.prepend(banner);
+    }
+    banner.innerHTML = <span>PICO CRITICO ( · nivel  · )</span><button onclick="this.parentElement.remove()" style="background:#fff;color:#b91c1c;border:none;padding:6px 10px;border-radius:6px;font-weight:700;cursor:pointer;">Entendido</button>;
+    reproducirAvisoCritico();
+  }
+
+  function exportarHistorial(formato) {
+    if (!ultimoHistorial5050.length) {
+      alert("No hay eventos cargados para exportar.");
+      return;
+    }
+    let contenido = "";
+    let mime = "application/json;charset=utf-8";
+    let ext = "json";
+
+    if (formato === "csv") {
+      const cols = ["id", "hora", "modo", "nivel", "origen", "etiqueta", "registradoUtc"];
+      const filas = ultimoHistorial5050.map(r => cols.map(c => "").join(","));
+      contenido = [cols.join(","), ...filas].join("\n");
+      mime = "text/csv;charset=utf-8";
+      ext = "csv";
+    } else {
+      contenido = JSON.stringify(ultimoHistorial5050, null, 2);
+    }
+
+    const blob = new Blob([contenido], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = lerta-sonora-historial.;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+</script>
+<div id="fase5-toolbar" style="margin:12px 0;display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+  <button type="button" onclick="sonidoCriticoHabilitado=!sonidoCriticoHabilitado;this.textContent=sonidoCriticoHabilitado?'Sonido critico: ON':'Sonido critico: OFF';">Sonido critico: OFF</button>
+  <button type="button" onclick="exportarHistorial('csv')">Exportar CSV</button>
+  <button type="button" onclick="exportarHistorial('json')">Exportar JSON</button>
+</div>
 </body>
 </html>
 
