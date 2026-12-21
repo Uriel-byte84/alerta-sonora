@@ -8,3 +8,4 @@ csharp-api/obj/
 *.db
 *.db-wal
 *.db-shm
+csharp-api/publish/
