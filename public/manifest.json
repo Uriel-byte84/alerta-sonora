@@ -1,0 +1,8 @@
+﻿{
+  "name": "Alerta Sonora",
+  "short_name": "AlertaSonora",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#09090b",
+  "theme_color": "#ef4444"
+}

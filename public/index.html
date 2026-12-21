@@ -1,0 +1,332 @@
+﻿<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alerta Sonora - Fase 1</title>
+  <link rel="manifest" href="/manifest.json" />
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, sans-serif; }
+    body { margin: 0; background: #09090b; color: #fafafa; padding: 20px; transition: background 0.15s; }
+    body.alerta { background: #dc2626; }
+    .card { background: #18181b; border: 1px solid #27272a; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+    button { width: 100%; padding: 15px; font-size: 1.05rem; font-weight: 700; border: none; border-radius: 10px; cursor: pointer; margin-top: 8px; }
+    #btnToggle { background: #22c55e; color: #052e16; }
+    #btnToggle.activo { background: #f59e0b; color: #451a03; }
+    #btnMute { background: #3f3f46; color: #fafafa; }
+    #btnMute.silenciado { background: #7c3aed; color: #ffffff; }
+    #btnAck { background: #ffffff; color: #09090b; display: none; font-size: 1.25rem; }
+    .modos { display: flex; gap: 10px; margin-top: 10px; }
+    .modo { background: #27272a; color: #fafafa; flex: 1; padding: 12px; }
+    .modo.sel { background: #3b82f6; }
+    .control-row { margin-top: 14px; }
+    .control-row label { display: flex; justify-content: space-between; font-size: 0.95rem; margin-bottom: 6px; }
+    input[type="range"] { width: 100%; accent-color: #3b82f6; }
+    .barra-wrap { height: 22px; background: #27272a; border-radius: 99px; overflow: hidden; margin-top: 12px; }
+    #barra { height: 100%; width: 0%; background: #22c55e; transition: width 0.08s; }
+    #banner { font-size: 1.7rem; font-weight: 900; text-align: center; padding: 16px 0; display: none; }
+    .log-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    #btnClear { width: auto; padding: 6px 12px; font-size: 0.85rem; margin: 0; background: #27272a; color: #e4e4e7; }
+    ul { list-style: none; padding: 0; margin: 0; max-height: 200px; overflow-y: auto; }
+    li { padding: 8px 0; border-bottom: 1px solid #27272a; font-size: 0.95rem; }
+  </style>
+</head>
+<body>
+  <div id="banner">SONIDO DETECTADO</div>
+  <button id="btnAck">ENTENDIDO (APAGAR ALERTA)</button>
+
+  <div class="card">
+    <h2 style="margin:0 0 6px">Detector de Entorno</h2>
+    <small id="estado">Micrófono apagado</small>
+
+    <div class="modos">
+      <button class="modo sel" data-umbral="0.16" data-nombre="Casa">Casa (Sensible)</button>
+      <button class="modo" data-umbral="0.28" data-nombre="Calle">Calle (Alto)</button>
+    </div>
+
+    <div class="control-row">
+      <label for="sliderUmbral">
+        <span>Umbral de sensibilidad</span>
+        <strong id="valUmbral">0.16</strong>
+      </label>
+      <input id="sliderUmbral" type="range" min="0.05" max="0.50" step="0.01" value="0.16" />
+    </div>
+
+    <div class="barra-wrap"><div id="barra"></div></div>
+    <button id="btnToggle">INICIAR ESCUCHA</button>
+    <button id="btnMute">SILENCIAR 5 MIN</button>
+  </div>
+
+  <div class="card">
+    <div class="log-header">
+      <h3 style="margin:0">Últimos avisos</h3>
+      <button id="btnClear">Limpiar</button>
+    </div>
+    <ul id="log"></ul>
+  </div>
+
+  <script>
+    const COOLDOWN_MS = 10000;
+    const STORAGE_KEY = "alerta_sonora_log_v1";
+
+    let audioCtx, analyser, stream, animId;
+    let escuchando = false, umbral = 0.16, modoNombre = "Casa", ultimoDisparo = 0;
+    let silenciadoHasta = 0;
+    const dispositivo = /Mobi|Android|iPhone/i.test(navigator.userAgent) ? "Celular" : "Web PC";
+
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${wsProto}//${location.hostname}:3000`);
+    ws.onmessage = (e) => dispararAlerta(JSON.parse(e.data), false);
+
+    const slider = document.getElementById("sliderUmbral");
+    const valUmbral = document.getElementById("valUmbral");
+    const btnMute = document.getElementById("btnMute");
+    const logEl = document.getElementById("log");
+
+    function setUmbral(nuevoValor, nombreModo) {
+      umbral = Number(nuevoValor);
+      slider.value = umbral.toFixed(2);
+      valUmbral.textContent = umbral.toFixed(2);
+      if (nombreModo) modoNombre = nombreModo;
+    }
+
+    document.querySelectorAll(".modo").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".modo").forEach(b => b.classList.remove("sel"));
+        btn.classList.add("sel");
+        setUmbral(btn.dataset.umbral, btn.dataset.nombre);
+      };
+    });
+
+    slider.oninput = () => {
+      document.querySelectorAll(".modo").forEach(b => b.classList.remove("sel"));
+      setUmbral(slider.value, "Manual");
+    };
+
+    function cargarLog() {
+      try {
+        const items = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        logEl.innerHTML = "";
+        items.forEach(texto => {
+          const li = document.createElement("li");
+          li.textContent = texto;
+          logEl.appendChild(li);
+        });
+      } catch {}
+    }
+
+    function guardarTextoLog(texto) {
+      try {
+        const items = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+        items.unshift(texto);
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(items.slice(0, 50)));
+      } catch {}
+    }
+
+    document.getElementById("btnClear").onclick = () => {
+      localStorage.removeItem(STORAGE_KEY);
+      logEl.innerHTML = "";
+    };
+
+    function estaSilenciado() {
+      return Date.now() < silenciadoHasta;
+    }
+
+    function actualizarEstadoMute() {
+      const restanteMs = silenciadoHasta - Date.now();
+      if (restanteMs > 0) {
+        const seg = Math.ceil(restanteMs / 1000);
+        const min = Math.floor(seg / 60);
+        const s = String(seg % 60).padStart(2, "0");
+        btnMute.textContent = `SILENCIADO (${min}:${s})`;
+        btnMute.classList.add("silenciado");
+      } else {
+        silenciadoHasta = 0;
+        btnMute.textContent = "SILENCIAR 5 MIN";
+        btnMute.classList.remove("silenciado");
+      }
+    }
+
+    btnMute.onclick = () => {
+      if (estaSilenciado()) {
+        silenciadoHasta = 0;
+      } else {
+        silenciadoHasta = Date.now() + 5 * 60 * 1000;
+        document.getElementById("btnAck").click();
+      }
+      actualizarEstadoMute();
+    };
+
+    setInterval(actualizarEstadoMute, 1000);
+
+    function dispararAlerta(evento, emitir) {
+      if (estaSilenciado()) return;
+
+      document.body.classList.add("alerta");
+      const banner = document.getElementById("banner");
+      banner.style.display = "block";
+      banner.textContent = `ALERTA (${evento.modo}) - ${evento.origen}`;
+      document.getElementById("btnAck").style.display = "block";
+
+      if (navigator.vibrate) navigator.vibrate([400, 150, 400, 150, 700]);
+
+      const texto = `${evento.hora} | ${evento.modo} | ${evento.etiqueta || "rms"} | Nivel: ${evento.nivel}% (${evento.origen})`;
+      const li = document.createElement("li");
+      li.textContent = texto;
+      logEl.prepend(li);
+      guardarTextoLog(texto);
+
+      if (emitir && ws.readyState === 1) ws.send(JSON.stringify(evento));
+    }
+
+    document.getElementById("btnAck").onclick = () => {
+      document.body.classList.remove("alerta");
+      document.getElementById("banner").style.display = "none";
+      document.getElementById("btnAck").style.display = "none";
+    };
+
+    document.getElementById("btnToggle").onclick = async () => {
+      const btn = document.getElementById("btnToggle");
+      if (!escuchando) {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioCtx = new AudioContext();
+        const src = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        src.connect(analyser);
+        escuchando = true;
+        btn.textContent = "PAUSAR ESCUCHA";
+        btn.classList.add("activo");
+        document.getElementById("estado").textContent = `Escuchando desde ${dispositivo}...`;
+        loop();
+      } else {
+        cancelAnimationFrame(animId);
+        stream.getTracks().forEach(t => t.stop());
+        audioCtx.close();
+        escuchando = false;
+        btn.textContent = "INICIAR ESCUCHA";
+        btn.classList.remove("activo");
+        document.getElementById("estado").textContent = "Micrófono apagado";
+        document.getElementById("barra").style.width = "0%";
+      }
+    };
+
+    function loop() {
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      let suma = 0;
+      for (let i = 0; i < data.length; i++) suma += data[i] * data[i];
+      const rms = Math.sqrt(suma / data.length);
+      const pct = Math.min(100, Math.round((rms / 0.35) * 100));
+      document.getElementById("barra").style.width = pct + "%";
+
+      const ahora = Date.now();
+      if (!estaSilenciado() && rms > umbral && ahora - ultimoDisparo > COOLDOWN_MS) {
+        ultimoDisparo = ahora;
+        dispararAlerta({
+          hora: new Date().toLocaleTimeString(),
+          modo: modoNombre,
+          nivel: pct,
+          origen: dispositivo
+        }, true);
+      }
+      animId = requestAnimationFrame(loop);
+    }
+
+    cargarLog();
+    actualizarEstadoMute();
+  </script>
+<!-- Panel Historico Fase 3 (:5050) -->
+<section id="fase3-historial" style="max-width:960px;margin:24px auto;padding:16px;border:1px solid #334155;border-radius:12px;background:#0f172a;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;">
+  <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:12px;">
+    <div>
+      <h2 style="margin:0;font-size:1.1rem;">Historial Fase 3 (:5050)</h2>
+      <small id="f3-estado" style="color:#94a3b8;">Conectando...</small>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+      <input id="f3-modo" type="text" placeholder="Filtrar modo (ej: Casa)" style="padding:6px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;" />
+      <input id="f3-etiqueta" type="text" placeholder="Filtrar etiqueta" style="padding:6px 10px;border-radius:8px;border:1px solid #475569;background:#1e293b;color:#f8fafc;" />
+      <button id="f3-btn-actualizar" type="button" style="padding:6px 12px;border-radius:8px;border:0;background:#2563eb;color:#fff;cursor:pointer;">Actualizar</button>
+    </div>
+  </div>
+  <div id="f3-resumen" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;"></div>
+  <div style="overflow-x:auto;">
+    <table style="width:100%;border-collapse:collapse;font-size:0.9rem;">
+      <thead>
+        <tr style="border-bottom:1px solid #334155;text-align:left;color:#94a3b8;">
+          <th style="padding:6px;">ID</th>
+          <th style="padding:6px;">Hora</th>
+          <th style="padding:6px;">Modo</th>
+          <th style="padding:6px;">Nivel</th>
+          <th style="padding:6px;">Origen</th>
+          <th style="padding:6px;">Etiqueta</th>
+        </tr>
+      </thead>
+      <tbody id="f3-tbody"></tbody>
+    </table>
+  </div>
+</section>
+<script>
+(function () {
+  const host = location.hostname || "127.0.0.1";
+  const baseUrl = `http://${host}:5050`;
+  const elEstado = document.getElementById("f3-estado");
+  const elResumen = document.getElementById("f3-resumen");
+  const elTbody = document.getElementById("f3-tbody");
+  const elModo = document.getElementById("f3-modo");
+  const elEtiqueta = document.getElementById("f3-etiqueta");
+  const btn = document.getElementById("f3-btn-actualizar");
+
+  function esc(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+    }[c]));
+  }
+
+  async function cargarHistorial() {
+    const params = new URLSearchParams({ limite: "20" });
+    if (elModo.value.trim()) params.set("modo", elModo.value.trim());
+    if (elEtiqueta.value.trim()) params.set("etiqueta", elEtiqueta.value.trim());
+
+    try {
+      const [resResumen, resEventos] = await Promise.all([
+        fetch(`${baseUrl}/api/eventos/resumen`),
+        fetch(`${baseUrl}/api/eventos?${params.toString()}`)
+      ]);
+      if (!resResumen.ok || !resEventos.ok) throw new Error("HTTP error");
+
+      const resumen = await resResumen.json();
+      const eventos = await resEventos.json();
+
+      elEstado.textContent = `Total acumulado: ${resumen.total} · ${baseUrl}`;
+      const chips = (resumen.porEtiqueta || []).map(
+        (item) => `<span style="padding:4px 10px;border-radius:999px;background:#1e293b;border:1px solid #334155;font-size:0.82rem;">${esc(item.etiqueta)}: <b>${esc(item.cantidad)}</b></span>`
+      );
+      elResumen.innerHTML = chips.join("") || `<span style="color:#94a3b8;">Sin etiquetas</span>`;
+
+      elTbody.innerHTML = eventos.map((ev) => `
+        <tr style="border-bottom:1px solid #1e293b;">
+          <td style="padding:6px;">${esc(ev.id)}</td>
+          <td style="padding:6px;">${esc(ev.hora)}</td>
+          <td style="padding:6px;">${esc(ev.modo)}</td>
+          <td style="padding:6px;">${esc(ev.nivel)}</td>
+          <td style="padding:6px;">${esc(ev.origen)}</td>
+          <td style="padding:6px;">${esc(ev.etiqueta)}</td>
+        </tr>
+      `).join("") || `<tr><td colspan="6" style="padding:8px;color:#94a3b8;">Sin eventos para el filtro</td></tr>`;
+    } catch {
+      elEstado.textContent = `Fase 3 no disponible en ${baseUrl}`;
+    }
+  }
+
+  btn.addEventListener("click", cargarHistorial);
+  cargarHistorial();
+  setInterval(cargarHistorial, 5000);
+})();
+</script>
+</body>
+</html>
+
+
+
+

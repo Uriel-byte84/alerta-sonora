@@ -1,0 +1,10 @@
+﻿node_modules/
+eventos_fase3.ndjson
+server-debug.log
+*.bak
+alerta_sonora.db
+csharp-api/bin/
+csharp-api/obj/
+*.db
+*.db-wal
+*.db-shm
